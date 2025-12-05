@@ -13,6 +13,7 @@ import type Layer from '@arcgis/core/layers/Layer.js'
 import FeatureLayer from '@arcgis/core/layers/FeatureLayer.js'
 import MapImageLayer from '@arcgis/core/layers/MapImageLayer.js'
 import TileLayer from '@arcgis/core/layers/TileLayer.js'
+import GroupLayer from '@arcgis/core/layers/GroupLayer.js'
 import PortalItem from '@arcgis/core/portal/PortalItem.js'
 
 /**
@@ -311,6 +312,7 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
       options: null,
       graphics: null,
       url: layer.url || null,
+      layerId: layer.layerId !== undefined ? layer.layerId : null,
       portalItem: layer.portalItem
         ? { id: layer.portalItem.id, portal: layer.portalItem.portal?.url }
         : null
@@ -320,8 +322,24 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
       name: layerSettings.name,
       type: layerSettings.type,
       url: layerSettings.url,
-      portalItemId: layerSettings.portalItem?.id
+      portalItemId: layerSettings.portalItem?.id,
+      definitionExpression: layer.definitionExpression || 'none',
+      layerObject: layer
     })
+
+    // Special warning for GroupLayers without portalItem or URL
+    if (
+      layerSettings.type === 'GroupLayer' &&
+      !layerSettings.portalItem &&
+      !layerSettings.url
+    ) {
+      console.warn('SaveInstance - GroupLayer has no portalItem or URL!', {
+        id: layer.id,
+        title: layer.title,
+        sourceJSON: layer.sourceJSON,
+        layers: layer.layers?.length || 0
+      })
+    }
 
     switch (layerSettings.type) {
       case 'MapImageLayer': //used to be ArcGISDynamicMapServiceLayer
@@ -355,11 +373,25 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
    * @returns {string} the type of the layer
    */
   const getLayerType = (layer) => {
+    console.log('SaveInstance - Determining layer type:', {
+      title: layer.title,
+      type: layer.type,
+      declaredClass: layer.declaredClass,
+      url: layer.url
+    })
+
     if (layer.type === 'feature') return 'FeatureLayer'
     if (layer.type === 'tile') return 'TileLayer'
     if (layer.type === 'map-image') return 'MapImageLayer'
     if (layer.type === 'group') return 'GroupLayer'
     if (layer.type === 'graphics') return 'GraphicsLayer'
+
+    console.warn(
+      'SaveInstance - Unknown layer type:',
+      layer.type,
+      'for layer:',
+      layer.title
+    )
     return 'UnknownLayerType'
   }
 
@@ -418,7 +450,8 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
       mode: layer.mode || 'on-demand',
       outFields: ['*'],
       opacity: layer.opacity,
-      refreshInterval: layer.refreshInterval
+      refreshInterval: layer.refreshInterval,
+      definitionExpression: layer.definitionExpression || null
     }
 
     return options
@@ -466,6 +499,7 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
     options: { [key: string]: any } // Dictionary of other options like opacity
     graphics: any[]
     url?: string
+    layerId?: number
     portalItem?: { id: string; portal?: string }
   }
 
@@ -491,6 +525,15 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
     try {
       let layer: Layer = null
 
+      console.log('SaveInstance - Attempting to create layer:', {
+        name: settings.name,
+        type: settings.type,
+        hasPortalItem: !!settings.portalItem,
+        portalItemId: settings.portalItem?.id,
+        hasUrl: !!settings.url,
+        url: settings.url
+      })
+
       // Create layer based on type and available source information
       if (settings.portalItem) {
         // Create from portal item
@@ -505,6 +548,7 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
           case 'FeatureLayer':
             layer = new FeatureLayer({
               portalItem: portalItem,
+              layerId: settings.layerId,
               title: settings.name,
               visible: settings.isVisible
             })
@@ -518,6 +562,13 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
             break
           case 'TileLayer':
             layer = new TileLayer({
+              portalItem: portalItem,
+              title: settings.name,
+              visible: settings.isVisible
+            })
+            break
+          case 'GroupLayer':
+            layer = new GroupLayer({
               portalItem: portalItem,
               title: settings.name,
               visible: settings.isVisible
@@ -530,6 +581,7 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
           case 'FeatureLayer':
             layer = new FeatureLayer({
               url: settings.url,
+              layerId: settings.layerId,
               title: settings.name,
               visible: settings.isVisible
             })
@@ -548,7 +600,28 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
               visible: settings.isVisible
             })
             break
+          case 'GroupLayer':
+            // GroupLayers from URL are less common, but supported
+            layer = new GroupLayer({
+              title: settings.name,
+              visible: settings.isVisible
+            })
+            break
         }
+      } else {
+        console.warn(
+          'SaveInstance - Layer has neither portalItem nor URL:',
+          settings.name
+        )
+      }
+
+      if (!layer) {
+        console.warn(
+          'SaveInstance - Layer creation returned null for:',
+          settings.name,
+          'Type:',
+          settings.type
+        )
       }
 
       // Apply options if layer was created
@@ -644,6 +717,19 @@ const Widget = (props: AllWidgetProps<IMConfig>) => {
 
       // If layer not found and this is top level, try to recreate it
       if (!liveLayer && isTopLevel) {
+        // Skip recreation for GroupLayers without portalItem/URL - they're container layers
+        // Their child layers will be handled separately
+        if (
+          setting.type === 'GroupLayer' &&
+          !setting.portalItem &&
+          !setting.url
+        ) {
+          console.log(
+            `Skipping recreation of GroupLayer "${setting.name}" - container layer without source. Child layers will be processed separately.`
+          )
+          return
+        }
+
         console.log(
           `Layer with ID "${setting.id}" not found. Attempting to recreate from settings...`
         )
